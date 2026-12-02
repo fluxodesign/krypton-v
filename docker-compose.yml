@@ -1,0 +1,126 @@
+name: kryptonkv
+
+services:
+  kryptonkv:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # What `kryptonkv-server --version` reports; the image has no git to ask.
+      # `make image` sets both, or:
+      #   KRYPTONKV_VERSION=$(git describe --tags --always --dirty) \
+      #   KRYPTONKV_COMMIT=$(git rev-parse HEAD) docker compose build
+      args:
+        VERSION: ${KRYPTONKV_VERSION:-dev}
+        COMMIT: ${KRYPTONKV_COMMIT:-}
+    image: kryptonkv:latest
+    container_name: kryptonkv-server
+    restart: unless-stopped
+
+    # The image's CMD listens on ":50051" (all interfaces *inside* the
+    # container), which the server refuses to do without authentication, so a
+    # password is required. It, and the operator secret below, are Docker
+    # secrets read from files under ./secrets (git-ignored), not environment
+    # variables: an environment variable shows in `docker inspect` and in
+    # /proc/<pid>/environ, a secret file does not. Create them once:
+    #
+    #   mkdir -p secrets && chmod 700 secrets
+    #   openssl rand -base64 32 > secrets/kryptonkv_password
+    #   openssl rand -base64 32 > secrets/keyring_secret
+    #   chmod 644 secrets/*
+    #
+    # (A file secret is bind-mounted with its host owner and mode, and the server
+    # runs as uid 10001, so the files must be world-readable; the 0700 directory
+    # is what keeps other users on the host out. (The programs do not warn about
+    # the mode of a file under /run/secrets, where it is mounted in the container.)) `docker compose up` fails with
+    # a clear message if a file is missing.
+    #
+    # The published port is still bound to host loopback. Before dropping the
+    # "127.0.0.1:" prefix, pair the password with --tls-grpc: credentials
+    # otherwise travel in plaintext to anything that can reach this port. For
+    # named users with full/readonly/replica roles, mount an --acl-file alongside the
+    # data volume instead and use KRYPTONKV_USERNAME/KRYPTONKV_PASSWORD below.
+    ports:
+      - "127.0.0.1:50051:50051"
+
+    # Two volumes, on purpose: /data holds the databases and /keys the key
+    # material that decrypts the secure ones. Back each up separately, with its
+    # own access control (docs/BACKUP.md): one archive holding both is as good as
+    # the live system to whoever steals it. Both are needed to restore.
+    volumes:
+      - kryptonkv-data:/data
+      - kryptonkv-keys:/keys
+
+    secrets:
+      - kryptonkv_password
+      - keyring_secret
+
+    environment:
+      # Idle-connection reaping in kryptonkv's pool; the server's own default is 30s.
+      POOL_TIMEOUT_MS: "300000"
+      # Lets `docker compose exec kryptonkv kryptonkv-cli ping` work with no flags.
+      KRYPTONKV_ADDR: "127.0.0.1:50051"
+      # One shared secret: the server requires it, and the bundled CLI (used by
+      # the healthcheck below) presents it. Both read it from the secret file.
+      KRYPTONKV_REQUIREPASS_FILE: /run/secrets/kryptonkv_password
+      KRYPTONKV_PASSWORD_FILE: /run/secrets/kryptonkv_password
+      # The operator secret folded into the key that protects the keyring, so
+      # that the contents of /keys alone cannot decrypt the databases. Back it up
+      # separately and keep it: without it the secure databases are unreadable.
+      # (Alternatively use --kms-config.) It must not change once data exists.
+      KRYPTONKV_KEYRING_SECRET_FILE: /run/secrets/keyring_secret
+
+    # The bundled CLI speaks the real gRPC API, so a passing check means the
+    # service layer answers — not merely that the port is open.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/kryptonkv-cli", "-timeout", "3s", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+    # Shutdown drains in-flight RPCs for up to 25s, then saves, then closes the
+    # pool with a 30s budget: 55s of budgets before the save, which on a large
+    # dataset takes as long as it takes. 60s left no room for it, and a SIGKILL
+    # part-way through is exactly what the graceful path exists to avoid.
+    stop_grace_period: 180s
+
+    # Hardening: the only writable paths are the data volume and /tmp, which
+    # kryptonkv's startup validation uses for a throwaway badger probe.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+    # Resource ceilings, so that a path through the server that takes memory or
+    # threads without limit (the server has bounded several, not all) is stopped
+    # at the container and not at the host. Raise mem_limit with --maxmemory and
+    # --max-client-buffers: it has to hold the data, the buffers clients may hold
+    # (1 GB by default) and the snapshots held for replicas.
+    mem_limit: ${KRYPTONKV_MEM_LIMIT:-4g}
+    pids_limit: ${KRYPTONKV_PIDS_LIMIT:-1024}
+
+    # Badger memory-maps its LSM tables and value logs across every open
+    # database, so the default file-descriptor limit is easy to hit.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+secrets:
+  kryptonkv_password:
+    file: ./secrets/kryptonkv_password
+  keyring_secret:
+    file: ./secrets/keyring_secret
+
+volumes:
+  kryptonkv-data:
+  kryptonkv-keys:

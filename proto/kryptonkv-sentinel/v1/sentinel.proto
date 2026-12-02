@@ -1,0 +1,121 @@
+syntax = "proto3";
+
+package kryptonkvsentinel.v1;
+
+option go_package = "github.com/fluxodesign/krypton-v/gen/kryptonkv-sentinel/v1;kryptonkvsentinelv1";
+
+// Sentinel is both the inter-sentinel protocol (IsMasterDownByAddr,
+// RequestVote, Announce) and the client-facing discovery surface
+// (GetMasterAddr, GetReplicas) for one quorum of sentinels monitoring one
+// primary/replica set. One service rather than two: this codebase's own
+// gRPC precedent (KryptonKV) is a single service per gRPC surface.
+service Sentinel {
+  // IsMasterDownByAddr reports this sentinel's own last-known opinion of
+  // addr — never a delegated re-check, so a slow or partitioned peer can
+  // never stall another sentinel's decision.
+  rpc IsMasterDownByAddr(IsMasterDownByAddrRequest) returns (IsMasterDownByAddrResponse);
+
+  // RequestVote asks this sentinel to vote for candidate_id as the leader
+  // of the failover attempt for monitor_name at epoch. Granted at most
+  // once per epoch, for whichever candidate asks first.
+  rpc RequestVote(RequestVoteRequest) returns (RequestVoteResponse);
+
+  // Announce tells this sentinel that new_primary_addr is the converged
+  // result of a completed failover for monitor_name at epoch, so every
+  // sentinel agrees on the answer without independently re-deriving it.
+  rpc Announce(AnnounceRequest) returns (AnnounceResponse);
+
+  // GetState reports this sentinel's converged view — the epoch of the last
+  // failover it ran or adopted, the primary and replicas that resulted, and
+  // the highest epoch it has seen — so a sentinel that restarted, lost its
+  // state or missed an Announce can catch up. Peer-only: it reveals election
+  // state and topology.
+  rpc GetState(GetStateRequest) returns (GetStateResponse);
+
+  // GetMasterAddr answers a client's "who is currently primary" query from
+  // this sentinel's own converged view.
+  rpc GetMasterAddr(GetMasterAddrRequest) returns (GetMasterAddrResponse);
+
+  // GetReplicas answers a client's "who are the current replicas" query.
+  rpc GetReplicas(GetReplicasRequest) returns (GetReplicasResponse);
+}
+
+message IsMasterDownByAddrRequest {
+  string addr = 1;
+  // monitor_name names the primary/replica set the question is about, like every
+  // other request. It was missing, so a sentinel of one set would answer for a
+  // node of another and its opinion could be counted toward the wrong failover.
+  string monitor_name = 2;
+}
+message IsMasterDownByAddrResponse {
+  bool down = 1;
+}
+
+message RequestVoteRequest {
+  string monitor_name = 1;
+  int64 epoch = 2;
+  string candidate_id = 3;
+}
+message RequestVoteResponse {
+  bool granted = 1;
+  // voter_id is the answering sentinel's own id. The candidate counts distinct
+  // ids, so two addresses that lead to the same sentinel (a VIP, a NAT, a name
+  // that did not resolve when the peer list was checked) cannot count as two
+  // votes. Empty from a sentinel that predates the field.
+  string voter_id = 2;
+  // config_epoch is the answering sentinel's own epoch, as it stands after the
+  // request was handled. A candidate that was refused and finds it here ahead of
+  // its own jumps to it for the next attempt, so voters whose epochs have been
+  // walked apart cannot keep every honest candidate behind (review round 16,
+  // R16-1). 0 from a sentinel that predates the field.
+  int64 config_epoch = 3;
+}
+
+message AnnounceRequest {
+  string monitor_name = 1;
+  int64 epoch = 2;
+  string new_primary_addr = 3;
+  // candidate_id is the id the winner of the election for epoch ran under (its
+  // RequestVote candidate_id). A receiver that voted at that epoch refuses an
+  // Announce from anyone but the candidate it voted for.
+  string candidate_id = 4;
+}
+message AnnounceResponse {}
+
+message GetStateRequest {
+  string monitor_name = 1;
+}
+message GetStateResponse {
+  // adopted_epoch is the epoch of the last completed failover this sentinel
+  // ran or accepted; 0 if none. It is what peers compare to decide whose view
+  // is newer.
+  int64 adopted_epoch = 1;
+  // config_epoch is the highest epoch this sentinel has seen, including
+  // elections that did not complete.
+  int64 config_epoch = 2;
+  string primary_addr = 3;
+  repeated string replica_addrs = 4;
+  // pending_* describe a promotion this sentinel has begun (REPLICAOF NO ONE is
+  // about to be, or has been, sent) and has not yet recorded as done: the epoch,
+  // the primary being replaced and the replica chosen. Absent (0, "", "") when
+  // there is none. A sentinel that wins a later election and finds a lone master
+  // among its replicas uses a peer's record as the evidence that the master was
+  // promoted by a failover, and is not merely a stale primary that came back.
+  int64 pending_epoch = 5;
+  string pending_old_primary = 6;
+  string pending_candidate = 7;
+}
+
+message GetMasterAddrRequest {
+  string monitor_name = 1;
+}
+message GetMasterAddrResponse {
+  string addr = 1;
+}
+
+message GetReplicasRequest {
+  string monitor_name = 1;
+}
+message GetReplicasResponse {
+  repeated string addrs = 1;
+}
