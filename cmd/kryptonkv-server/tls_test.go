@@ -312,9 +312,9 @@ func TestServeCacheStoreTLSMutualAuth(t *testing.T) {
 	// handshake fails to verify a certificate that was never sent.
 	noCertConn, dialErr := tls.Dial("tcp", addr, &tls.Config{RootCAs: caPool})
 	if dialErr == nil {
-		defer func(noCertConn *tls.Conn) {
-			assert.NoError(t, noCertConn.Close())
-		}(noCertConn)
+		// Close's error is not asserted: the server has rejected this connection, so the
+		// closeNotify alert may well hit a connection it has already reset.
+		defer func() { _ = noCertConn.Close() }()
 		require.NoError(t, noCertConn.SetDeadline(time.Now().Add(2*time.Second)))
 		_, writeErr := noCertConn.Write([]byte("PING\r\n"))
 		var readErr error
@@ -694,9 +694,9 @@ func TestARetiredClientCAStopsBeingTrustedWithoutARestart(t *testing.T) {
 		if err != nil {
 			return false
 		}
-		defer func(conn *tls.Conn) {
-			assert.NoError(t, conn.Close())
-		}(conn)
+		// Close's error is not asserted: this is also called with certificates the server
+		// rejects, and the closeNotify alert may hit a connection it has already reset.
+		defer func() { _ = conn.Close() }()
 		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 		if _, err := conn.Write([]byte("PING\r\n")); err != nil {
 			return false

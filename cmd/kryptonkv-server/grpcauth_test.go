@@ -551,9 +551,7 @@ func TestARESPConnectionIsNamedByItsVerifiedCertificate(t *testing.T) {
 				got <- "accept: " + err.Error()
 				return
 			}
-			defer func(c net.Conn) {
-				assert.NoError(t, c.Close())
-			}(c)
+			defer func() { _ = c.Close() }()
 			if err := c.(*tls.Conn).Handshake(); err != nil {
 				got <- "handshake: " + err.Error()
 				return
@@ -562,9 +560,9 @@ func TestARESPConnectionIsNamedByItsVerifiedCertificate(t *testing.T) {
 		}()
 		c, err := tls.Dial("tcp", lis.Addr().String(), cfg)
 		require.NoError(t, err)
-		defer func(c *tls.Conn) {
-			assert.NoError(t, c.Close())
-		}(c)
+		// Close errors are not asserted: both ends close as soon as the identity is known, so the
+		// second closeNotify can hit a connection the peer has already reset.
+		defer func() { _ = c.Close() }()
 		_, _ = c.Write([]byte("x")) // under TLS 1.3 the server's verdict on the certificate arrives with the first read
 		select {
 		case id := <-got:
