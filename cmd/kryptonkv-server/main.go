@@ -368,7 +368,9 @@ func main() {
 		AuthWithin: *grpcAuthTimeout,
 	})
 
-	kryptonkv.Startup()
+	if startupErr := kryptonkv.Start(); startupErr != nil {
+		log.Fatalf("startup failed: %v", startupErr)
+	}
 
 	// Files an earlier run made under a looser umask (Badger asks for 0666) are
 	// readable by other accounts; the umask above only covers the ones made from now.

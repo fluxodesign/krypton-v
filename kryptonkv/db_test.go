@@ -5311,3 +5311,21 @@ func TestMakingRoomNeverClosesTheKeyringOrCatalog(t *testing.T) {
 func TestTheDefaultCapIsWhatAProcessCanHold(t *testing.T) {
 	assert.Equal(t, 256, defaultMaxOpenDatabases, "about 5 MB an open database: 1,024 was about 5 GB")
 }
+
+// Start reports a failed start-up as an error; it used to log.Fatal, which ended the
+// test process and skipped the caller's deferred Shutdown.
+func TestStartReturnsAnErrorInsteadOfExiting(t *testing.T) {
+	oldStore, oldKey := StorePath, KeyPath
+	t.Cleanup(func() { StorePath, KeyPath = oldStore, oldKey })
+
+	dir := t.TempDir()
+	StorePath = filepath.Join(dir, "store") + "/"
+	KeyPath = filepath.Join(dir, "private") + "/"
+	require.NoError(t, os.MkdirAll(StorePath, 0o700))
+	require.NoError(t, os.MkdirAll(KeyPath, 0o700))
+	require.NoError(t, os.WriteFile(path.Join(KeyPath, privateFile), []byte("k"), 0o644)) // readable by others
+
+	err := Start()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "chmod 600")
+}

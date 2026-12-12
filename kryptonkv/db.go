@@ -39,12 +39,28 @@ const (
 	service      = "fxstorage"
 )
 
-// Startup initializes the storage system. On first run (StorePath does not yet
+// Startup is Start for callers that have nothing to unwind: it terminates the
+// process (log.Fatal) if initialization fails, which skips every deferred
+// function in the caller, Shutdown included.
+//
+// Deprecated: use Start, which returns the error and leaves the decision (and
+// the shutdown) to the caller.
+func Startup() {
+	if err := Start(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// Start initializes the storage system. On first run (StorePath does not yet
 // exist) it creates the store directory and initializes the keyring and meta
 // databases; otherwise it opens the existing ones. It then validates the
-// configuration and records a startup event. Startup must be called before any
-// other operation. Fatal errors during initialization terminate the process.
-func Startup() {
+// configuration and records a startup event. Start must be called before any
+// other operation.
+//
+// An error means the storage system did not come up. Nothing is terminated:
+// the caller decides what to do, and may call Shutdown to release whatever
+// was opened before the failure.
+func Start() error {
 	ctx := context.Background()
 	atomic.StoreInt32(&shutdownFlag, shutdownFlagDefault)
 
@@ -59,8 +75,7 @@ func Startup() {
 	if err != nil && os.IsNotExist(err) {
 		err = os.MkdirAll(StorePath, 0700)
 		if err != nil {
-			log.Fatal("error creating store dir: ", err)
-			return
+			return fmt.Errorf("error creating store dir: %w", err)
 		}
 
 		globalStateMu.Lock()
@@ -68,13 +83,11 @@ func Startup() {
 
 		err = initKeyDb()
 		if err != nil {
-			log.Fatal("error initializing keydb: ", err)
-			return
+			return fmt.Errorf("error initializing keydb: %w", err)
 		}
 		err = initMetaDb()
 		if err != nil {
-			log.Fatal("error initializing meta db: ", err)
-			return
+			return fmt.Errorf("error initializing meta db: %w", err)
 		}
 	} else {
 		globalStateMu.Lock()
@@ -82,21 +95,18 @@ func Startup() {
 
 		// A private key anyone else on the machine can read is not a secret.
 		if err := checkKeyFilePermissions(KeyPath); err != nil {
-			log.Fatal(err)
-			return
+			return err
 		}
 
 		// load up the key db
 		err = openKeyDb()
 		if err != nil {
-			log.Fatal("error opening keydb: ", err)
-			return
+			return fmt.Errorf("error opening keydb: %w", err)
 		}
 		// load up the saved metafile
 		err = openMetaDb()
 		if err != nil {
-			log.Fatal("error opening meta db: ", err)
-			return
+			return fmt.Errorf("error opening meta db: %w", err)
 		}
 	}
 
@@ -130,10 +140,11 @@ func Startup() {
 	activeMetrics().RecordLatency(ctx, "startup_init", startupDuration)
 
 	log.Printf("Startup complete in %v\n", startupDuration)
-	err = writeMetaEvent(EventTypeConfigChange, fmt.Sprintf("System started in %v", startupDuration))
-	if err != nil {
-		return
+	// The system is up; failing to record that in the audit log does not undo it.
+	if err = writeMetaEvent(EventTypeConfigChange, fmt.Sprintf("System started in %v", startupDuration)); err != nil {
+		log.Printf("Warning: recording the startup event failed: %v", err)
 	}
+	return nil
 }
 
 // sweepOrphanDatabases deals with the directories a CreateDatabase that was killed part-way leaves in the
